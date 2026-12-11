@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -109,6 +108,20 @@ footer{text-align:center;color:#8894a5;font-size:12px;padding:20px}
   </section>
 
   <section id="profile" class="hidden">
+    <div class="card">
+      <h2>🔐 Your Traveller account</h2>
+      <p>Create an account or log in to keep your learning progress safe and available across devices.</p>
+      <label for="authEmail" style="display:block;font-weight:bold;margin:12px 0 6px">Email address</label>
+      <input id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" style="width:100%;padding:13px;border:1px solid #dce2eb;border-radius:10px;font-size:15px">
+      <label for="authPassword" style="display:block;font-weight:bold;margin:12px 0 6px">Password</label>
+      <input id="authPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters" style="width:100%;padding:13px;border:1px solid #dce2eb;border-radius:10px;font-size:15px">
+      <div style="display:flex;gap:9px;margin-top:14px;flex-wrap:wrap">
+        <button class="primary" style="flex:1;min-width:130px" onclick="signUp()">Create account</button>
+        <button class="primary" style="flex:1;min-width:130px;background:#173d60;color:white" onclick="signIn()">Log in</button>
+      </div>
+      <button id="signOutButton" class="primary hidden" style="margin-top:10px;background:#edf0f4" onclick="signOut()">Log out</button>
+      <p id="authStatus" role="status" aria-live="polite" style="margin-bottom:0">You are using this device as a guest. Create an account to sync your progress.</p>
+    </div>
     <div class="card" style="text-align:center">
       <div style="font-size:55px">🧳</div>
       <h2>New Traveller</h2>
@@ -127,7 +140,14 @@ footer{text-align:center;color:#8894a5;font-size:12px;padding:20px}
 
 <footer>I AM A TRAVELLER © 2026 · LEARN. PLAY. EXPLORE.</footer>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
+const SUPABASE_URL = "https://wwlucbqbpnxeeszdirax.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_DJWJ9aSMDCejzHaySd9P4g_iqFsReyP";
+const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+let currentUser = null;
+let cloudReady = false;
+
 const questions=[
  {q:"You arrive at a London hotel. What do you say?",a:["Good morning, I have a reservation.","Good night, I am a reservation.","I reservation have."],c:0,e:"This is a natural and polite way to check in."},
  {q:"Choose the correct sentence.",a:["She go to Paris every year.","She goes to Paris every year.","She going to Paris every year."],c:1,e:"With she, use 'goes' in the present simple."},
@@ -147,7 +167,134 @@ let index=0,score=0,chosen=false;
 function save(){
  localStorage.setItem("travellerData",JSON.stringify(data));
  update();
+ syncProgressToCloud();
 }
+
+function setAuthMessage(message,isError=false){
+ const el=document.getElementById("authStatus");
+ el.textContent=message;
+ el.style.color=isError?"#b42318":"#23754a";
+}
+
+function updateAuthUI(){
+ const emailField=document.getElementById("authEmail");
+ const passwordField=document.getElementById("authPassword");
+ const signOutButton=document.getElementById("signOutButton");
+ if(currentUser){
+  emailField.value=currentUser.email||"";
+  emailField.disabled=true;
+  passwordField.classList.add("hidden");
+  passwordField.disabled=true;
+  signOutButton.classList.remove("hidden");
+  setAuthMessage("Logged in as "+(currentUser.email||"Traveller")+". Your progress is connected to your account.");
+ }else{
+  emailField.disabled=false;
+  passwordField.disabled=false;
+  passwordField.classList.remove("hidden");
+  signOutButton.classList.add("hidden");
+  setAuthMessage("You are using this device as a guest. Create an account to sync your progress.");
+ }
+}
+
+async function syncProgressToCloud(){
+ if(!currentUser||!cloudReady)return;
+ const progress={
+  user_id:currentUser.id,
+  xp:data.xp,
+  coins:data.coins,
+  lessons:data.lessons,
+  perfect:data.perfect,
+  answered:data.answered,
+  updated_at:new Date().toISOString()
+ };
+ const {error}=await supabaseClient.from("traveller_progress").upsert(progress,{onConflict:"user_id"});
+ if(error){
+  console.error("Progress sync error:",error);
+  setAuthMessage("You are logged in, but progress could not sync just now. Your progress is still saved on this device.",true);
+ }
+}
+
+async function loadAndSyncProgress(user){
+ currentUser=user;
+ cloudReady=false;
+ updateAuthUI();
+ const {data:remote,error}=await supabaseClient
+  .from("traveller_progress")
+  .select("xp,coins,lessons,perfect,answered")
+  .eq("user_id",user.id)
+  .maybeSingle();
+ if(error){
+  console.error("Progress load error:",error);
+  setAuthMessage("You are logged in, but we couldn't load cloud progress. Your device progress is unchanged.",true);
+  return;
+ }
+ if(remote){
+  // Keep the higher totals so existing progress on either side is not lost.
+  data.xp=Math.max(data.xp,remote.xp||0);
+  data.coins=Math.max(data.coins,remote.coins||0);
+  data.lessons=Math.max(data.lessons,remote.lessons||0);
+  data.perfect=Math.max(data.perfect,remote.perfect||0);
+  data.answered=Math.max(data.answered,remote.answered||0);
+ }else{
+  // First login: create the account's progress row from this device's saved progress.
+ }
+ localStorage.setItem("travellerData",JSON.stringify(data));
+ update();
+ cloudReady=true;
+ await syncProgressToCloud();
+ setAuthMessage("Logged in as "+(user.email||"Traveller")+". Your progress is synced.");
+}
+
+async function signUp(){
+ const email=document.getElementById("authEmail").value.trim();
+ const password=document.getElementById("authPassword").value;
+ if(!email||!password){setAuthMessage("Please enter your email address and password.",true);return;}
+ if(password.length<6){setAuthMessage("Please use a password with at least 6 characters.",true);return;}
+ setAuthMessage("Creating your account...");
+ const {data:result,error}=await supabaseClient.auth.signUp({
+  email,password,
+  options:{emailRedirectTo:"https://beba-traveller.github.io/i-am-a-traveller/"}
+ });
+ if(error){setAuthMessage(error.message,true);return;}
+ if(result.session){
+  await loadAndSyncProgress(result.user);
+ }else{
+  setAuthMessage("Almost there! Check your email for the confirmation link, then return here and log in.");
+ }
+}
+
+async function signIn(){
+ const email=document.getElementById("authEmail").value.trim();
+ const password=document.getElementById("authPassword").value;
+ if(!email||!password){setAuthMessage("Please enter your email address and password.",true);return;}
+ setAuthMessage("Logging in...");
+ const {data:result,error}=await supabaseClient.auth.signInWithPassword({email,password});
+ if(error){setAuthMessage(error.message,true);return;}
+ await loadAndSyncProgress(result.user);
+}
+
+async function signOut(){
+ const {error}=await supabaseClient.auth.signOut();
+ if(error){setAuthMessage(error.message,true);return;}
+ currentUser=null;
+ cloudReady=false;
+ updateAuthUI();
+}
+
+// Restore an existing login when the app is reopened.
+supabaseClient.auth.getSession().then(({data,error})=>{
+ if(error){console.error(error);return;}
+ if(data.session?.user)loadAndSyncProgress(data.session.user);
+ else updateAuthUI();
+});
+
+supabaseClient.auth.onAuthStateChange((event,session)=>{
+ if(event==="SIGNED_OUT"){
+  currentUser=null;
+  cloudReady=false;
+  updateAuthUI();
+ }
+});
 
 function update(){
  document.getElementById("xp").textContent=data.xp+" XP";
