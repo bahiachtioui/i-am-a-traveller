@@ -44,10 +44,12 @@ button{cursor:pointer;font-size:15px}
 .badge{display:inline-block;padding:6px 10px;border-radius:20px;background:#e1f5e9;color:#23754a;font-size:12px;font-weight:bold}
 .hidden{display:none}
 footer{text-align:center;color:#8894a5;font-size:12px;padding:20px}
+.auth-input{width:100%;padding:14px;margin:7px 0 13px;border:1px solid #dce2eb;border-radius:10px;font-size:16px}
+.auth-message{font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.secondary{background:#edf1f6;color:#172b45;border:0;padding:13px;border-radius:10px;width:100%;margin-top:9px;font-weight:bold}
 </style>
 </head>
 <body>
-
 <header>
   <div class="brand">🌍 I AM A TRAVELLER</div>
   <div class="tagline">LEARN. PLAY. EXPLORE.</div>
@@ -56,7 +58,6 @@ footer{text-align:center;color:#8894a5;font-size:12px;padding:20px}
     <div class="stat"><small>🪙 TRAVEL COINS</small><strong id="coins">0</strong></div>
   </div>
 </header>
-
 <main>
   <nav>
     <button class="active" onclick="showTab('home',this)">Home</button>
@@ -111,11 +112,30 @@ footer{text-align:center;color:#8894a5;font-size:12px;padding:20px}
   <section id="profile" class="hidden">
     <div class="card" style="text-align:center">
       <div style="font-size:55px">🧳</div>
-      <h2>New Traveller</h2>
-      <p>Your journey is just beginning.</p>
+      <h2 id="travellerName">New Traveller</h2>
+      <p id="accountStatus">Your journey is just beginning.</p>
       <h2 id="profileXP">0 XP</h2>
       <span class="badge">Explorer in training</span>
     </div>
+
+    <div class="card">
+      <h2>🔐 Your traveller account</h2>
+      <p>Create an account to save your progress online and access it on other devices.</p>
+      <div id="authForms">
+        <label for="email">Email address</label>
+        <input class="auth-input" id="email" type="email" placeholder="Enter your email" autocomplete="email">
+        <label for="password">Password</label>
+        <input class="auth-input" id="password" type="password" placeholder="At least 6 characters" autocomplete="current-password">
+        <button class="primary" id="signupButton" onclick="signUp()">Create account</button>
+        <button class="secondary" id="loginButton" onclick="signIn()">Log in</button>
+      </div>
+      <div id="signedIn" class="hidden">
+        <p>You are signed in. Your progress can be saved to your account.</p>
+        <button class="secondary" onclick="signOut()">Log out</button>
+      </div>
+      <p id="authMessage" class="auth-message" aria-live="polite"></p>
+    </div>
+
     <div class="card">
       <h2>🏆 Your achievements</h2>
       <p id="lessons">Lessons completed: 0</p>
@@ -124,10 +144,14 @@ footer{text-align:center;color:#8894a5;font-size:12px;padding:20px}
     </div>
   </section>
 </main>
-
 <footer>I AM A TRAVELLER © 2026 · LEARN. PLAY. EXPLORE.</footer>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
+const SUPABASE_URL = "https://wwlucbqbpnxeeszdirax.supabase.co";
+const SUPABASE_KEY = "sb_publishable_DJWJ9aSMDCejzHaySd9P4g_iqFsReyP";
+const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
 const questions=[
  {q:"You arrive at a London hotel. What do you say?",a:["Good morning, I have a reservation.","Good night, I am a reservation.","I reservation have."],c:0,e:"This is a natural and polite way to check in."},
  {q:"Choose the correct sentence.",a:["She go to Paris every year.","She goes to Paris every year.","She going to Paris every year."],c:1,e:"With she, use 'goes' in the present simple."},
@@ -137,18 +161,24 @@ const questions=[
 ];
 
 let data={xp:0,coins:0,lessons:0,perfect:0,answered:0};
+let currentUser=null;
+let index=0,score=0,chosen=false;
+let cloudTimer=null;
+
 try{
  const saved=JSON.parse(localStorage.getItem("travellerData"));
  if(saved)data={...data,...saved};
 }catch(e){}
 
-let index=0,score=0,chosen=false;
-
-function save(){
- localStorage.setItem("travellerData",JSON.stringify(data));
- update();
+function showMessage(message){
+ document.getElementById("authMessage").textContent=message;
 }
-
+function showTab(name,button){
+ document.querySelectorAll("main section").forEach(s=>s.classList.add("hidden"));
+ document.getElementById(name).classList.remove("hidden");
+ document.querySelectorAll("nav button").forEach(b=>b.classList.remove("active"));
+ if(button)button.classList.add("active");
+}
 function update(){
  document.getElementById("xp").textContent=data.xp+" XP";
  document.getElementById("coins").textContent=data.coins;
@@ -159,14 +189,114 @@ function update(){
  document.getElementById("homeProgress").textContent=data.xp>=100?"Paris is unlocked! Your adventure continues.":"Earn "+Math.max(0,100-data.xp)+" more XP to unlock Paris.";
  renderMap();
 }
-
-function showTab(name,button){
- document.querySelectorAll("main section").forEach(s=>s.classList.add("hidden"));
- document.getElementById(name).classList.remove("hidden");
- document.querySelectorAll("nav button").forEach(b=>b.classList.remove("active"));
- if(button)button.classList.add("active");
+function save(){
+ localStorage.setItem("travellerData",JSON.stringify(data));
+ update();
+ if(currentUser){
+  clearTimeout(cloudTimer);
+  cloudTimer=setTimeout(saveCloud,700);
+ }
 }
+async function saveCloud(){
+ if(!currentUser)return;
+ const record={
+  user_id:currentUser.id,
+  xp:data.xp,
+  coins:data.coins,
+  lessons:data.lessons,
+  perfect:data.perfect,
+  answered:data.answered,
+  updated_at:new Date().toISOString()
+ };
+ const {error}=await supabaseClient
+  .from("traveller_progress")
+  .upsert(record,{onConflict:"user_id"});
+ if(error)showMessage("Cloud save issue: "+error.message);
+}
+async function loadCloud(){
+ if(!currentUser)return;
+ showMessage("Loading your saved progress...");
+ const {data:cloudData,error}=await supabaseClient
+  .from("traveller_progress")
+  .select("*")
+  .eq("user_id",currentUser.id)
+  .maybeSingle();
 
+ if(error){
+  showMessage("Could not load progress: "+error.message);
+  return;
+ }
+ if(cloudData){
+  data={
+   xp:cloudData.xp,
+   coins:cloudData.coins,
+   lessons:cloudData.lessons,
+   perfect:cloudData.perfect,
+   answered:cloudData.answered
+  };
+  localStorage.setItem("travellerData",JSON.stringify(data));
+  update();
+  showMessage("Your online progress has been loaded. 🌍");
+ }else{
+  await saveCloud();
+  showMessage("Your account is ready. Your progress is now linked!");
+ }
+}
+function setSignedIn(user){
+ currentUser=user;
+ document.getElementById("authForms").classList.toggle("hidden",!!user);
+ document.getElementById("signedIn").classList.toggle("hidden",!user);
+ document.getElementById("travellerName").textContent=user?"Traveller":"New Traveller";
+ document.getElementById("accountStatus").textContent=user?user.email:"Your journey is just beginning.";
+}
+async function signUp(){
+ const email=document.getElementById("email").value.trim();
+ const password=document.getElementById("password").value;
+ if(!email||!password){showMessage("Please enter your email and password.");return;}
+ if(password.length<6){showMessage("Your password must be at least 6 characters.");return;}
+ showMessage("Creating your account...");
+ const {data:result,error}=await supabaseClient.auth.signUp({email,password});
+ if(error){showMessage(error.message);return;}
+ if(result.session){
+  setSignedIn(result.user);
+  await loadCloud();
+ }else{
+  showMessage("Account created! Check your email for a confirmation link, then log in.");
+ }
+}
+async function signIn(){
+ const email=document.getElementById("email").value.trim();
+ const password=document.getElementById("password").value;
+ if(!email||!password){showMessage("Please enter your email and password.");return;}
+ showMessage("Signing in...");
+ const {data:result,error}=await supabaseClient.auth.signInWithPassword({email,password});
+ if(error){showMessage(error.message);return;}
+ setSignedIn(result.user);
+ await loadCloud();
+}
+async function signOut(){
+ await saveCloud();
+ const {error}=await supabaseClient.auth.signOut();
+ if(error){showMessage(error.message);return;}
+ setSignedIn(null);
+ showMessage("You have logged out. Your online progress is saved.");
+}
+supabaseClient.auth.onAuthStateChange((event,session)=>{
+ if(event==="SIGNED_IN"&&session?.user){
+  setSignedIn(session.user);
+  loadCloud();
+ }
+ if(event==="SIGNED_OUT"){
+  setSignedIn(null);
+ }
+});
+async function checkSession(){
+ const {data:result}=await supabaseClient.auth.getSession();
+ if(result.session?.user){
+  setSignedIn(result.session.user);
+  await loadCloud();
+ }
+}
 function startLesson(){
  index=0;score=0;chosen=false;
  document.getElementById("result").classList.add("hidden");
@@ -176,7 +306,6 @@ function startLesson(){
  document.getElementById("answers").classList.remove("hidden");
  showQuestion();
 }
-
 function showQuestion(){
  chosen=false;
  const q=questions[index];
@@ -195,7 +324,6 @@ function showQuestion(){
   area.appendChild(b);
  });
 }
-
 function chooseAnswer(choice){
  if(chosen)return;
  chosen=true;
@@ -221,7 +349,6 @@ function chooseAnswer(choice){
  document.getElementById("next").textContent=index===4?"Finish lesson":"Next question →";
  document.getElementById("next").classList.remove("hidden");
 }
-
 function nextQuestion(){
  if(index<4){
   index++;
@@ -230,7 +357,6 @@ function nextQuestion(){
   finishLesson();
  }
 }
-
 function finishLesson(){
  data.lessons++;
  data.xp+=25;
@@ -249,7 +375,6 @@ function finishLesson(){
  document.getElementById("result").classList.remove("hidden");
  document.getElementById("resultText").textContent="You scored "+score+"/5. You earned 25 bonus XP and 10 coins"+(score===5?" plus 10 perfect-lesson bonus coins!":"!");
 }
-
 function renderMap(){
  const places=[
   {name:"London",flag:"🇬🇧",country:"United Kingdom",xp:0},
@@ -267,9 +392,9 @@ function renderMap(){
   </div>`;
  }).join("");
 }
-
 startLesson();
 update();
+checkSession();
 </script>
 </body>
 </html>
